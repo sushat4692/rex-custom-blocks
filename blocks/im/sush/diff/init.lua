@@ -188,8 +188,7 @@ def main():
         if nsrc == 0 and ns:
             entries, seen = parse_name_status(ns)
         patch_text, _ = git(root, "diff", "--no-color", "--unified=3", commit_base, commit_sha, "--")
-        if patch_text:
-            patch_text = patch_text.decode("utf-8", "replace")
+        patch_text = (patch_text or b"").decode("utf-8", "replace")
     elif has_head:
         base_candidate = None
         if base_arg:
@@ -222,8 +221,7 @@ def main():
                 seen.add(path)
                 untracked_entries.append(path)
         patch_text, _ = git(root, "diff", "--no-color", "--unified=3", base_commit, "--")
-        if patch_text:
-            patch_text = patch_text.decode("utf-8", "replace")
+        patch_text = (patch_text or b"").decode("utf-8", "replace")
     else:
         st_out, _ = git(root, "status", "--porcelain=v1", "-z", "-uall")
         parts = st_out.split(b"\0")
@@ -245,8 +243,7 @@ def main():
                 if status == "?":
                     untracked_entries.append(path)
         patch_text, _ = git(root, "diff", "--no-color", "--unified=3", "--cached", "--")
-        if patch_text:
-            patch_text = patch_text.decode("utf-8", "replace")
+        patch_text = (patch_text or b"").decode("utf-8", "replace")
 
     patches = parse_patch_sections(patch_text)
 
