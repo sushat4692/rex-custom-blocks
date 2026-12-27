@@ -45,20 +45,70 @@ def parse_name_status(data):
             seen.add(path)
     return entries, seen
 
+def parse_patch_sections(text):
+    sections = {}
+    chunks = re.split(r"(?m)^diff --git ", text)
+    for chunk in chunks[1:]:
+        lines = chunk.splitlines()
+        path = None
+        for line in lines:
+            if line.startswith("+++ b/"):
+                path = line[len("+++ b/"):]
+                break
+            if line.startswith("+++ "):
+                val = line[4:].strip()
+                if val == "/dev/null":
+                    continue
+                if val.startswith("b/"):
+                    path = val[2:]
+                    break
+        if path is None:
+            for line in lines:
+                if line.startswith("--- a/"):
+                    path = line[len("--- a/"):]
+                    break
+        if path:
+            sections[path] = "diff --git " + chunk
+    return sections
+
 def main():
     cwd = sys.argv[1] if len(sys.argv) > 1 and sys.argv[1] else os.getcwd()
     cwd = os.path.expanduser(cwd)
     base_arg = sys.argv[2] if len(sys.argv) > 2 and sys.argv[2] else ""
     commit_sha = sys.argv[3] if len(sys.argv) > 3 and sys.argv[3] else ""
 
-    out, rc = git(cwd, "rev-parse", "--show-toplevel")
-    if rc != 0:
-        print(json.dumps({"ok": False, "error": (out.decode("utf-8", "replace") or "not a git repository").strip()[:200]}, separators=(",", ":")))
-        return
-    root = out.decode("utf-8", "replace").strip()
-    gd_out, gd_rc = git(root, "rev-parse", "--absolute-git-dir")
-    git_dir = gd_out.decode("utf-8", "replace").strip() if gd_rc == 0 and gd_out.strip() else os.path.join(root, ".git")
-    has_head = git(root, "rev-parse", "--verify", "HEAD")[1] == 0
+    cwd_real = os.path.realpath(cwd)
+    if os.path.exists(os.path.join(cwd_real, ".git")):
+        root = cwd_real
+    else:
+        out, rc = git(cwd, "rev-parse", "--show-toplevel")
+        if rc != 0:
+            print(json.dumps({"ok": False, "error": (out.decode("utf-8", "replace") or "not a git repository").strip()[:200]}, separators=(",", ":")))
+            return
+        root = out.decode("utf-8", "replace").strip()
+
+    gitpath = os.path.join(root, ".git")
+    if os.path.isdir(gitpath):
+        git_dir = gitpath
+    elif os.path.isfile(gitpath):
+        try:
+            content = open(gitpath, "r", encoding="utf-8").read().strip()
+        except Exception:
+            content = ""
+        if content.startswith("gitdir:"):
+            gd = content[len("gitdir:"):].strip()
+            if not os.path.isabs(gd):
+                gd = os.path.normpath(os.path.join(root, gd))
+            git_dir = os.path.realpath(gd)
+        else:
+            git_dir = os.path.join(root, ".git")
+    else:
+        gd_out, gd_rc = git(root, "rev-parse", "--absolute-git-dir")
+        git_dir = gd_out.decode("utf-8", "replace").strip() if gd_rc == 0 and gd_out.strip() else os.path.join(root, ".git")
+
+    head_out, head_rc = git(root, "rev-parse", "--verify", "HEAD")
+    has_head = head_rc == 0
+    head_sha = head_out.decode("utf-8", "replace").strip() if has_head else ""
 
     commits = []
     if has_head:
@@ -77,12 +127,40 @@ def main():
                         "subject": parts[4],
                     })
 
+    worktrees = []
+    wl_out, wl_rc = git(root, "worktree", "list", "--porcelain")
+    if wl_rc == 0:
+        cur = {}
+        for line in wl_out.decode("utf-8", "replace").splitlines():
+            if line.startswith("worktree "):
+                if cur.get("path"):
+                    worktrees.append(cur)
+                cur = {"path": line[len("worktree "):].strip(), "branch": "", "head": ""}
+            elif line.startswith("branch "):
+                b = line[len("branch "):].strip()
+                if b.startswith("refs/heads/"):
+                    b = b[len("refs/heads/"):]
+                cur["branch"] = b
+            elif line.startswith("HEAD "):
+                cur["head"] = line[len("HEAD "):].strip()
+            elif line.strip() == "":
+                if cur.get("path"):
+                    worktrees.append(cur)
+                    cur = {}
+        if cur.get("path"):
+            worktrees.append(cur)
+        for i, wt in enumerate(worktrees):
+            wt["current"] = os.path.realpath(wt["path"]) == os.path.realpath(root)
+            wt["main"] = (i == 0)
+
     base_commit = None
     commit_base = None
     mode = "changes"
     commit = None
     entries = []
     seen = set()
+    patch_text = ""
+    untracked_entries = []
 
     if has_head and commit_sha:
         mode = "commit"
@@ -101,9 +179,7 @@ def main():
                     "subject": subject,
                     "body": body,
                 }
-        parents = ""
-        if commit and commit.get("parents"):
-            parents = commit["parents"]
+        parents = (commit or {}).get("parents", "")
         if parents.strip():
             commit_base = parents.split()[0]
         else:
@@ -111,35 +187,31 @@ def main():
         ns, nsrc = git(root, "diff", "--name-status", "-z", commit_base, commit_sha, "--")
         if nsrc == 0 and ns:
             entries, seen = parse_name_status(ns)
+        patch_text, _ = git(root, "diff", "--no-color", "--unified=3", commit_base, commit_sha, "--")
+        if patch_text:
+            patch_text = patch_text.decode("utf-8", "replace")
     elif has_head:
         base_candidate = None
         if base_arg:
             br, brc = git(root, "rev-parse", "--verify", base_arg + "^{commit}")
             if brc == 0:
                 base_candidate = br.decode("utf-8", "replace").strip()
+        main_root = worktrees[0]["path"] if worktrees else None
+        in_worktree = bool(main_root and os.path.realpath(main_root) != os.path.realpath(root))
+        if not base_candidate and in_worktree:
+            mh, mhc = git(main_root, "rev-parse", "HEAD")
+            if mhc == 0 and mh.strip():
+                base_candidate = mh.decode("utf-8", "replace").strip()
         if not base_candidate:
-            wl_out, wl_rc = git(root, "worktree", "list", "--porcelain")
-            main_root = None
-            if wl_rc == 0:
-                for line in wl_out.decode("utf-8", "replace").splitlines():
-                    if line.startswith("worktree "):
-                        main_root = line[len("worktree "):].strip()
-                        break
-            if main_root and os.path.realpath(main_root) != os.path.realpath(root):
-                mh, mhc = git(main_root, "rev-parse", "HEAD")
-                if mhc == 0 and mh.strip():
-                    base_candidate = mh.decode("utf-8", "replace").strip()
-        if not base_candidate:
-            h, hrc = git(root, "rev-parse", "HEAD")
-            if hrc == 0 and h.strip():
-                base_candidate = h.decode("utf-8", "replace").strip()
-        if base_candidate:
+            base_candidate = head_sha
+        if base_candidate == head_sha:
+            base_commit = head_sha
+        else:
             mb, mbrc = git(root, "merge-base", "HEAD", base_candidate)
             base_commit = mb.decode("utf-8", "replace").strip() if mbrc == 0 and mb.strip() else base_candidate
-        if base_commit:
-            ns, nsrc = git(root, "diff", "--name-status", "-z", base_commit, "--")
-            if nsrc == 0 and ns:
-                entries, seen = parse_name_status(ns)
+        ns, nsrc = git(root, "diff", "--name-status", "-z", base_commit, "--")
+        if nsrc == 0 and ns:
+            entries, seen = parse_name_status(ns)
         untracked_out, _ = git(root, "ls-files", "--others", "--exclude-standard", "-z")
         for rel in untracked_out.split(b"\0"):
             if not rel:
@@ -148,12 +220,12 @@ def main():
             if path not in seen:
                 entries.append((path, "?"))
                 seen.add(path)
+                untracked_entries.append(path)
+        patch_text, _ = git(root, "diff", "--no-color", "--unified=3", base_commit, "--")
+        if patch_text:
+            patch_text = patch_text.decode("utf-8", "replace")
     else:
         st_out, _ = git(root, "status", "--porcelain=v1", "-z", "-uall")
-        entries, seen = parse_name_status(b"\0".join(st_out.split(b"\0")))
-        # fallback porcelain parser for unborn repos
-        entries = []
-        seen = set()
         parts = st_out.split(b"\0")
         i = 0
         while i < len(parts):
@@ -170,33 +242,17 @@ def main():
             if path not in seen:
                 entries.append((path, status))
                 seen.add(path)
-        untracked_out, _ = git(root, "ls-files", "--others", "--exclude-standard", "-z")
-        for rel in untracked_out.split(b"\0"):
-            if not rel:
-                continue
-            path = rel.decode("utf-8", "replace")
-            if path not in seen:
-                entries.append((path, "?"))
-                seen.add(path)
+                if status == "?":
+                    untracked_entries.append(path)
+        patch_text, _ = git(root, "diff", "--no-color", "--unified=3", "--cached", "--")
+        if patch_text:
+            patch_text = patch_text.decode("utf-8", "replace")
 
-    def diff_for(path, status):
-        if mode == "commit":
-            r = run(["git", "-C", root, "diff", "--no-color", "--unified=3", commit_base, commit_sha, "--", path])
-        elif status == "?":
-            r = run(["git", "-C", root, "diff", "--no-index", "--no-color", "--unified=3", "--", "/dev/null", path])
-        elif base_commit:
-            r = run(["git", "-C", root, "diff", "--no-color", "--unified=3", base_commit, "--", path])
-        else:
-            r = run(["git", "-C", root, "diff", "--no-color", "--unified=3", "--cached", "--", path])
-        if r is None:
-            return ""
-        return (r.stdout or b"").decode("utf-8", "replace")
+    patches = parse_patch_sections(patch_text)
 
     hunk_re = re.compile(r"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@(.*)$")
-    files = []
-    total_add = total_del = 0
-    for path, status in entries:
-        text = diff_for(path, status)
+
+    def parse_hunks(text):
         hunks = []
         cur = None
         old_line = new_line = 0
@@ -240,6 +296,39 @@ def main():
                     truncated = True
                 old_line += 1
                 new_line += 1
+        return hunks, add, dele, truncated
+
+    files = []
+    total_add = total_del = 0
+    for path, status in entries:
+        if status == "?":
+            full = os.path.join(root, path)
+            lines_out = []
+            truncated = False
+            add = 0
+            try:
+                with open(full, "r", encoding="utf-8", errors="replace") as fh:
+                    for idx, line in enumerate(fh):
+                        if idx >= 1500:
+                            truncated = True
+                            break
+                        lines_out.append({"kind": "+", "text": line.rstrip("\n"), "old_line": None, "new_line": idx + 1})
+                        add += 1
+            except Exception:
+                lines_out = []
+            hunks = []
+            if lines_out or not truncated:
+                hunks.append({
+                    "header": f"@@ -0,0 +1,{max(1, add)} @@",
+                    "old_start": 0,
+                    "old_count": 0,
+                    "new_start": 1,
+                    "new_count": add,
+                    "lines": lines_out,
+                })
+            dele = 0
+        else:
+            hunks, add, dele, truncated = parse_hunks(patches.get(path, ""))
         total_add += add
         total_del += dele
         files.append({
@@ -261,32 +350,6 @@ def main():
                 comments = data
         except Exception:
             comments = []
-
-    worktrees = []
-    wl_out, wl_rc = git(root, "worktree", "list", "--porcelain")
-    if wl_rc == 0:
-        cur = {}
-        for line in wl_out.decode("utf-8", "replace").splitlines():
-            if line.startswith("worktree "):
-                if cur.get("path"):
-                    worktrees.append(cur)
-                cur = {"path": line[len("worktree "):].strip(), "branch": "", "head": ""}
-            elif line.startswith("branch "):
-                b = line[len("branch "):].strip()
-                if b.startswith("refs/heads/"):
-                    b = b[len("refs/heads/"):]
-                cur["branch"] = b
-            elif line.startswith("HEAD "):
-                cur["head"] = line[len("HEAD "):].strip()
-            elif line.strip() == "":
-                if cur.get("path"):
-                    worktrees.append(cur)
-                    cur = {}
-        if cur.get("path"):
-            worktrees.append(cur)
-        for i, wt in enumerate(worktrees):
-            wt["current"] = os.path.realpath(wt["path"]) == os.path.realpath(root)
-            wt["main"] = (i == 0)
 
     print(json.dumps({
         "ok": True,
@@ -563,6 +626,7 @@ print(json.dumps({
 local blocks = {}
 local POLL_INTERVAL = 1.8
 local USAGE_INTERVAL = 120
+local last_activity = 0
 local shared_diff = {}
 local shared_usage = {
   fetched = false,
@@ -591,6 +655,7 @@ local function get_block(self)
       seen_generation = nil,
       usage_generation = nil,
       shared_key = nil,
+      rows_cache = {},
       views = {},
       view = { file_index = 1, sel = 1, scroll = 0, show_files = false, show_worktrees = false, worktree_sel = 1, show_history = false, history_sel = 1, mode = "changes", commit_sha = nil },
     }
@@ -643,6 +708,7 @@ local function apply_snapshot(self, data)
     end
   end
   st.snapshot = data
+  st.rows_cache = {}
   local n = #(data.files or {})
   if n == 0 then
     view.file_index = 1
@@ -672,7 +738,7 @@ local function apply_snapshot(self, data)
   view.sel = clamp(target_sel, 1, math.max(1, #nav))
 end
 
-local function fetch(self)
+local function fetch(self, force)
   local st = get_block(self)
   local cwd = st.cwd_override or (self.state and self.state.cwd) or ""
   if cwd == "" and self.options then
@@ -706,6 +772,9 @@ local function fetch(self)
   end
 
   local now = rex.time.now()
+  if force and not entry.fetching then
+    entry.fetched = false
+  end
   if not entry.fetched or (not entry.fetching and now - entry.last_attempt >= POLL_INTERVAL) then
     entry.fetching = true
     entry.last_attempt = now
@@ -754,8 +823,11 @@ local function fetch(self)
   return changed
 end
 
-local function fetch_usage(self)
+local function fetch_usage(self, force)
   local now = rex.time.now()
+  if force and not shared_usage.fetching then
+    shared_usage.fetched = false
+  end
   if not shared_usage.fetched or (not shared_usage.fetching and now - shared_usage.last_attempt >= USAGE_INTERVAL) then
     shared_usage.fetching = true
     shared_usage.last_attempt = now
@@ -843,13 +915,18 @@ local function current_state(self)
     return view, nil, {}, {}, {}
   end
   local file = st.snapshot.files[clamp(view.file_index, 1, #st.snapshot.files)]
-  local rows, nav, hunk_targets = build_rows(file, comments_map(st))
-  if #nav > 0 then
-    view.sel = clamp(view.sel, 1, #nav)
+  local cached = st.rows_cache[file.path]
+  if not cached then
+    local rows, nav, hunk_targets = build_rows(file, comments_map(st))
+    cached = { rows = rows, nav = nav, hunk_targets = hunk_targets }
+    st.rows_cache[file.path] = cached
+  end
+  if #cached.nav > 0 then
+    view.sel = clamp(view.sel, 1, #cached.nav)
   else
     view.sel = 1
   end
-  return view, file, rows, nav, hunk_targets
+  return view, file, cached.rows, cached.nav, cached.hunk_targets
 end
 
 local function nav_index_for_row(nav, target)
@@ -859,7 +936,12 @@ local function nav_index_for_row(nav, target)
   return nil
 end
 
+local function touch()
+  last_activity = rex.time.now()
+end
+
 local function toggle_files(self)
+  touch()
   local view = get_view(self)
   view.show_files = not view.show_files
   if view.show_files then
@@ -870,6 +952,7 @@ local function toggle_files(self)
 end
 
 local function toggle_worktrees(self)
+  touch()
   local st = get_block(self)
   local view = st.view
   view.show_worktrees = not view.show_worktrees
@@ -890,6 +973,7 @@ local function toggle_worktrees(self)
 end
 
 local function apply_cwd(self, cwd)
+  touch()
   local st = get_block(self)
   local view = st.view
   if st.snapshot and st.snapshot.root then
@@ -928,6 +1012,7 @@ local function apply_cwd(self, cwd)
 end
 
 local function switch_worktree(self)
+  touch()
   local st = get_block(self)
   local view = st.view
   local wts = (st.snapshot and st.snapshot.worktrees) or {}
@@ -940,6 +1025,7 @@ local function switch_worktree(self)
 end
 
 local function toggle_history(self)
+  touch()
   local st = get_block(self)
   local view = st.view
   view.show_history = not view.show_history
@@ -962,6 +1048,7 @@ local function toggle_history(self)
 end
 
 local function switch_history(self)
+  touch()
   local st = get_block(self)
   local view = st.view
   local commits = (st.snapshot and st.snapshot.commits) or {}
@@ -992,6 +1079,7 @@ local function switch_history(self)
 end
 
 local function show_changes(self)
+  touch()
   local st = get_block(self)
   local view = st.view
   if view.mode ~= "commit" and not view.show_history then
@@ -1020,6 +1108,7 @@ local function show_changes(self)
 end
 
 local function move_file(self, delta)
+  touch()
   local st = get_block(self)
   if not st.snapshot or not st.snapshot.files or #st.snapshot.files == 0 then return end
   local view = st.view
@@ -1031,6 +1120,7 @@ local function move_file(self, delta)
 end
 
 local function move_row(self, delta)
+  touch()
   local st = get_block(self)
   local v = st.view
   if v.show_history and st.snapshot and st.snapshot.commits and #st.snapshot.commits > 0 then
@@ -1060,6 +1150,7 @@ local function move_row(self, delta)
 end
 
 local function move_hunk(self, delta)
+  touch()
   local view, _, _, nav, targets = current_state(self)
   if #nav == 0 or #targets == 0 then return end
   local current_row = nav[clamp(view.sel, 1, #nav)]
@@ -1094,6 +1185,7 @@ local function save_comment(root, git_dir, comment)
 end
 
 local function add_comment(self)
+  touch()
   local st = get_block(self)
   local view, file, rows, nav = current_state(self)
   if not file or #nav == 0 then return end
@@ -1119,6 +1211,7 @@ local function add_comment(self)
       entry.generation = entry.generation + 1
       st.seen_generation = entry.generation
     end
+    st.rows_cache = {}
   end
   self:redraw()
 end
@@ -1268,8 +1361,9 @@ rex.block_type{
     end,
     c = function(self) add_comment(self) end,
     r = function(self)
-      fetch(self)
-      fetch_usage(self)
+      touch()
+      fetch(self, true)
+      fetch_usage(self, true)
       self:redraw()
     end,
     q = function(self)
@@ -1290,6 +1384,9 @@ rex.block_type{
         end
         if self.every then
           self:every(2, function()
+            if rex.time.now() - last_activity < 2.5 then
+              return
+            end
             local changed = fetch(self)
             if fetch_usage(self) then
               changed = true
