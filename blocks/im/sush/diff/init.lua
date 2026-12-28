@@ -706,6 +706,7 @@ local function apply_snapshot(self, data)
   end
   st.snapshot = data
   st.rows_cache = {}
+  st.wrap_cache = nil
   local n = #(data.files or {})
   if n == 0 then
     view.file_index = 1
@@ -1209,6 +1210,7 @@ local function add_comment(self)
       st.seen_generation = entry.generation
     end
     st.rows_cache = {}
+    st.wrap_cache = nil
   end
   self:redraw()
 end
@@ -1218,6 +1220,65 @@ local function truncate(str, width)
   if #str <= width then return str end
   if width <= 1 then return str:sub(1, width) end
   return str:sub(1, width - 1) .. "…"
+end
+
+local function wrap_text(text, width)
+  if width <= 0 then
+    return { "" }
+  end
+  if text == "" then
+    return { "" }
+  end
+  local ok, wrapped = pcall(rex.text.wrap, text, width)
+  if not ok or type(wrapped) ~= "table" or #wrapped == 0 then
+    return { truncate(text, width) }
+  end
+  return wrapped
+end
+
+local function build_display_rows(rows, width)
+  local items = {}
+  local first = {}
+  local last = {}
+  for idx, row in ipairs(rows) do
+    local prefix = ""
+    local stylecolor = nil
+    if row.kind == "hunk" then
+      prefix = "  "
+    elseif row.kind == "comment" then
+      prefix = "      "
+    elseif row.kind == "note" then
+      prefix = "  "
+    else
+      prefix = string.format("  %4s %s ", tostring(row.line or ""), row.kind)
+    end
+    local pwidth = rex.text.width(prefix)
+    local body_width = math.max(1, width - pwidth)
+    local wrapped = wrap_text(tostring(row.text or ""), body_width)
+    first[idx] = #items + 1
+    for si, seg in ipairs(wrapped) do
+      local text
+      if si == 1 then
+        text = prefix .. seg
+      else
+        text = string.rep(" ", pwidth) .. seg
+      end
+      items[#items + 1] = { row_idx = idx, kind = row.kind, text = text }
+    end
+    last[idx] = #items
+  end
+  return { items = items, first = first, last = last, width = width }
+end
+
+local function get_display_rows(st, rows, width)
+  local cache = st.wrap_cache
+  if cache and cache.width == width and cache.rows == rows then
+    return cache
+  end
+  local display = build_display_rows(rows, width)
+  display.rows = rows
+  st.wrap_cache = display
+  return display
 end
 
 local function short_usage_label(label)
@@ -1563,31 +1624,40 @@ rex.block_type{
           local visible = math.max(0, diffarea.height)
           local selected_row = #nav > 0 and nav[clamp(view.sel, 1, #nav)] or 1
           if visible > 0 then
-            if selected_row > view.scroll + visible then
-              view.scroll = selected_row - visible
+            local display = get_display_rows(st, rows, diffarea.width)
+            local items = display.items
+            local sel_first = display.first[selected_row] or 1
+            local sel_last = display.last[selected_row] or sel_first
+            if sel_first < view.scroll + 1 then
+              view.scroll = sel_first - 1
             end
-            if selected_row <= view.scroll then
-              view.scroll = selected_row - 1
+            if sel_last > view.scroll + visible then
+              view.scroll = sel_last - visible
             end
-            view.scroll = clamp(view.scroll, 0, math.max(0, #rows - visible))
+            view.scroll = clamp(view.scroll, 0, math.max(0, #items - visible))
             local y = 1
-            for idx = view.scroll + 1, math.min(#rows, view.scroll + visible) do
-              local row = rows[idx]
-              if row.kind == "hunk" then
-                diffarea:print(1, y, style{ fg = "cyan", bold = true }(truncate("  " .. row.text, diffarea.width)))
-              elseif row.kind == "comment" then
-                diffarea:print(1, y, style{ fg = "bright_yellow" }(truncate("      " .. row.text, diffarea.width)))
-              elseif row.kind == "note" then
-                diffarea:print(1, y, style{ fg = "bright_black" }(truncate("  " .. row.text, diffarea.width)))
+            for d = view.scroll + 1, math.min(#items, view.scroll + visible) do
+              local item = items[d]
+              local row_idx = item.row_idx
+              local is_first_line = (display.first[row_idx] == d)
+              local selected = (row_idx == selected_row)
+              local text = item.text
+              if item.kind == "hunk" then
+                diffarea:print(1, y, style{ fg = "cyan", bold = true }(truncate(text, diffarea.width)))
+              elseif item.kind == "comment" then
+                diffarea:print(1, y, style{ fg = "bright_yellow" }(truncate(text, diffarea.width)))
+              elseif item.kind == "note" then
+                diffarea:print(1, y, style{ fg = "bright_black" }(truncate(text, diffarea.width)))
               else
-                local selected = (idx == selected_row)
-                local color = row.kind == "+" and "bright_green" or (row.kind == "-" and "bright_red" or nil)
-                local marker = selected and "›" or " "
-                local display = string.format("%s %4s %s %s", marker, tostring(row.line or ""), row.kind, row.text)
+                local color = item.kind == "+" and "bright_green" or (item.kind == "-" and "bright_red" or nil)
+                if selected and is_first_line then
+                  -- replace the two-cell indent with the selection marker
+                  text = "›" .. text:sub(2)
+                end
                 local fields = { bold = selected }
                 if color then fields.fg = color end
                 if selected then fields.reverse = true end
-                diffarea:print(1, y, style(fields)(truncate(display, diffarea.width)))
+                diffarea:print(1, y, style(fields)(truncate(text, diffarea.width)))
               end
               y = y + 1
             end

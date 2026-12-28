@@ -34,6 +34,7 @@ Options:
 
 ## Behavior
 
+- Long diff lines wrap to the pane width instead of being cut off.
 - Diff refreshes every 2 seconds and preserves the selected line.
 - Multiple Review blocks share polling inside the plugin: diff fetching is
   deduplicated per `cwd`/base/commit mode, and usage is fetched once per 120
