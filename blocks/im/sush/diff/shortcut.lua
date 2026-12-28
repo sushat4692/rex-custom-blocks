@@ -1,5 +1,5 @@
 local FLAVOR = "im.sush.diff.review"
-local OVERLAY_BOUNDS = { 0.30, 0.10, 0.68, 0.80 }
+local SPLIT_RATIO = 0.5
 
 local function strip_file_url(p)
   if p:match("^file://") then
@@ -148,20 +148,50 @@ local function refresh_block(session_id, block_id)
   end)
 end
 
-local function create_overlay(session_id, window_id, cwd, focus)
-  local r, e = rex.session.new_layer{
+local function pick_anchor(window)
+  local focused = nil
+  local first_terminal = nil
+  local first_other = nil
+  for _, layer in ipairs(window.layers or {}) do
+    if layer.kind == "tiled" then
+      for _, b in ipairs(layer.blocks or {}) do
+        if b.flavor ~= FLAVOR then
+          if b.block_id == window.focused_block_id then
+            focused = b.block_id
+          elseif b.creator_name == "com.superlogical.terminal" and not first_terminal then
+            first_terminal = b.block_id
+          elseif not first_other then
+            first_other = b.block_id
+          end
+        end
+      end
+    end
+  end
+  return focused or first_terminal or first_other
+end
+
+local function create_split(session_id, window, cwd, focus)
+  local anchor = pick_anchor(window)
+  local args = {
     session_id = session_id,
-    window_id = window_id,
-    bounds = OVERLAY_BOUNDS,
+    direction = "horizontal",
+    side = "after",
+    ratio = SPLIT_RATIO,
     focus = focus,
     layout = {
       block = {
         flavor = FLAVOR,
-        label = "Diff Review",
+        label = "Review",
         options = { cwd = cwd },
       },
     },
   }
+  if anchor then
+    args.anchor_id = anchor
+  else
+    args.window_id = window.window_id
+  end
+  local r, e = rex.session.new_split(args)
   if not r then
     error(tostring(e or "failed to open diff review"))
   end
@@ -171,7 +201,7 @@ rex.action{
   name = "toggle_diff_review",
   title = "Diff Review: Toggle",
   category = "Rex Blocks",
-  description = "Show, focus, or minimize the diff review for the current repository.",
+  description = "Show or focus the Review pane on the right for the current repository.",
   keywords = "diff review git changes comments",
   args = { cwd = "string?" },
   run = function(ctx, args)
@@ -233,7 +263,7 @@ rex.action{
     if not cwd then
       error("not a git repository (or pass cwd)")
     end
-    create_overlay(sid, w.window_id, cwd, true)
+    create_split(sid, w, cwd, true)
   end,
 }
 
@@ -280,7 +310,7 @@ rex.action{
       refresh_block(sid, tiled.block_id)
       return
     end
-    create_overlay(sid, w.window_id, cwd, false)
+    create_split(sid, w, cwd, false)
   end,
 }
 
