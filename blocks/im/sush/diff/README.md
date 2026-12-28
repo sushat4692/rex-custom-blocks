@@ -28,13 +28,16 @@ Options:
 - `w`: toggle worktree picker (`j`/`k` select, `Enter` switch)
 - `h`: toggle commit history (`j`/`k` select, `Enter` open commit; shows commit
   message, changed files, and diff; `u` returns to working changes)
-- `c`: add a comment on the selected line
+- `c`: add a comment on the selected line (or selected range)
+- `v`: start / clear a range selection (`j`/`k` extend it)
+- `esc`: cancel a range selection
 - `r`: refresh diff + usage
 - `q`: close
 
 ## Behavior
 
-- Long diff lines wrap to the pane width instead of being cut off.
+- Long diff lines wrap to the pane width (display-width aware for multibyte
+  text) instead of being cut off.
 - Diff refreshes every 2 seconds and preserves the selected line.
 - Multiple Review blocks share polling inside the plugin: diff fetching is
   deduplicated per `cwd`/base/commit mode, and usage is fetched once per 120

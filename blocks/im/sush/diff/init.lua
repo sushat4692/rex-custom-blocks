@@ -654,7 +654,7 @@ local function get_block(self)
       shared_key = nil,
       rows_cache = {},
       views = {},
-      view = { file_index = 1, sel = 1, scroll = 0, show_files = false, show_worktrees = false, worktree_sel = 1, show_history = false, history_sel = 1, mode = "changes", commit_sha = nil },
+      view = { file_index = 1, sel = 1, scroll = 0, show_files = false, show_worktrees = false, worktree_sel = 1, show_history = false, history_sel = 1, mode = "changes", commit_sha = nil, range_anchor = nil },
     }
     blocks[self.id] = st
   end
@@ -707,6 +707,9 @@ local function apply_snapshot(self, data)
   st.snapshot = data
   st.rows_cache = {}
   st.wrap_cache = nil
+  if st.view then
+    st.view.range_anchor = nil
+  end
   local n = #(data.files or {})
   if n == 0 then
     view.file_index = 1
@@ -895,7 +898,13 @@ build_rows = function(file, cmap)
       local cs = cmap[key]
       if cs and #cs > 0 then
         local texts = {}
-        for _, c in ipairs(cs) do texts[#texts + 1] = tostring(c.text or "") end
+        for _, c in ipairs(cs) do
+          local prefix = ""
+          if c.line_start and c.line_start ~= c.line then
+            prefix = string.format("L%s-%s: ", tostring(c.line_start), tostring(c.line))
+          end
+          texts[#texts + 1] = prefix .. tostring(c.text or "")
+        end
         rows[#rows + 1] = { kind = "comment", text = "● " .. table.concat(texts, " · ") }
       end
     end
@@ -947,6 +956,7 @@ local function toggle_files(self)
     view.show_history = false
   end
   self:redraw()
+  get_view(self).range_anchor = nil
 end
 
 local function toggle_worktrees(self)
@@ -968,6 +978,7 @@ local function toggle_worktrees(self)
     view.worktree_sel = sel
   end
   self:redraw()
+  get_view(self).range_anchor = nil
 end
 
 local function apply_cwd(self, cwd)
@@ -997,6 +1008,7 @@ local function apply_cwd(self, cwd)
   view.mode = "changes"
   view.commit_sha = nil
   view.saved_changes = nil
+  view.range_anchor = nil
   fetch(self)
   local root = st.snapshot and st.snapshot.root
   if root and st.views[root] then
@@ -1020,6 +1032,7 @@ local function switch_worktree(self)
   end
   apply_cwd(self, wt.path)
   self:redraw()
+  get_view(self).range_anchor = nil
 end
 
 local function toggle_history(self)
@@ -1043,6 +1056,7 @@ local function toggle_history(self)
     view.history_sel = sel
   end
   self:redraw()
+  get_view(self).range_anchor = nil
 end
 
 local function switch_history(self)
@@ -1074,6 +1088,7 @@ local function switch_history(self)
   st.raw = nil
   fetch(self)
   self:redraw()
+  get_view(self).range_anchor = nil
 end
 
 local function show_changes(self)
@@ -1103,6 +1118,7 @@ local function show_changes(self)
   st.raw = nil
   fetch(self)
   self:redraw()
+  get_view(self).range_anchor = nil
 end
 
 local function move_file(self, delta)
@@ -1114,6 +1130,7 @@ local function move_file(self, delta)
   view.file_index = ((view.file_index - 1 + delta) % n) + 1
   view.sel = 1
   view.scroll = 0
+  view.range_anchor = nil
   self:redraw()
 end
 
@@ -1171,6 +1188,36 @@ local function move_hunk(self, delta)
   end
 end
 
+local function current_row_index(self)
+  local view, _, _, nav = current_state(self)
+  if #nav == 0 then
+    return nil
+  end
+  return nav[clamp(view.sel, 1, #nav)]
+end
+
+local function toggle_range(self)
+  touch()
+  local view, file, rows, nav = current_state(self)
+  if not file or #nav == 0 then
+    return
+  end
+  if view.range_anchor then
+    view.range_anchor = nil
+  else
+    view.range_anchor = nav[clamp(view.sel, 1, #nav)]
+  end
+  self:redraw()
+end
+
+local function clear_range(self)
+  local view = get_view(self)
+  if view.range_anchor then
+    view.range_anchor = nil
+    self:redraw()
+  end
+end
+
 local function save_comment(root, git_dir, comment)
   local payload = rex.json.encode({ root = root, git_dir = git_dir, comment = comment })
   local r, err = rex.exec({ "/usr/bin/python3", "-c", SAVE_PY }, { stdin = payload, timeout = 5 })
@@ -1187,19 +1234,52 @@ local function add_comment(self)
   local st = get_block(self)
   local view, file, rows, nav = current_state(self)
   if not file or #nav == 0 then return end
-  local row = rows[nav[clamp(view.sel, 1, #nav)]]
-  if not row or not row.side or not row.line then return end
-  local title = string.format("Comment on %s:%s", file.path, tostring(row.line))
+  local cursor_row_idx = nav[clamp(view.sel, 1, #nav)]
+  local start_row, end_row
+  local anchor = view.range_anchor
+  if anchor and anchor ~= cursor_row_idx then
+    local lo = math.min(anchor, cursor_row_idx)
+    local hi = math.max(anchor, cursor_row_idx)
+    for idx = lo, hi do
+      local r = rows[idx]
+      if r and r.side and r.line and r.kind ~= "comment" and r.kind ~= "hunk" and r.kind ~= "note" then
+        if not start_row then start_row = r end
+        end_row = r
+      end
+    end
+    if not start_row or not end_row then
+      start_row = rows[cursor_row_idx]
+      end_row = start_row
+    end
+  else
+    start_row = rows[cursor_row_idx]
+    end_row = start_row
+  end
+  if not start_row or not start_row.side or not start_row.line then return end
+  if not end_row or not end_row.line then end_row = start_row end
+  local is_range = (start_row.line ~= end_row.line) or (start_row.side ~= end_row.side) or (start_row ~= end_row)
+  local title
+  if start_row.line ~= end_row.line then
+    title = string.format("Comment on %s:%s-%s", file.path, tostring(start_row.line), tostring(end_row.line))
+  else
+    title = string.format("Comment on %s:%s", file.path, tostring(end_row.line))
+  end
   local text, why = self:input{ title = title, placeholder = "Write a comment", confirm = "Save" }
   if not text or text == "" then return end
   local comment = {
     file = file.path,
-    side = row.side,
-    line = row.line,
-    snippet = tostring(row.text or ""):sub(1, 120),
+    side = end_row.side,
+    line = end_row.line,
+    line_start = start_row.line,
+    start_side = start_row.side,
+    snippet = rex.text.truncate(tostring(start_row.text or ""), 120),
     text = text,
     created_at = os.time(),
   }
+  if not is_range then
+    comment.line_start = nil
+    comment.start_side = nil
+  end
   if save_comment(st.snapshot.root, st.snapshot.git_dir, comment) then
     st.snapshot.comments = st.snapshot.comments or {}
     st.snapshot.comments[#st.snapshot.comments + 1] = comment
@@ -1211,15 +1291,31 @@ local function add_comment(self)
     end
     st.rows_cache = {}
     st.wrap_cache = nil
+    view.range_anchor = nil
   end
   self:redraw()
 end
 
 local function truncate(str, width)
   if width <= 0 then return "" end
-  if #str <= width then return str end
-  if width <= 1 then return str:sub(1, width) end
-  return str:sub(1, width - 1) .. "…"
+  str = tostring(str or "")
+  local ok_w, w = pcall(rex.text.width, str)
+  if not ok_w then
+    w = #str
+  end
+  if w <= width then
+    return str
+  end
+  if width <= 1 then
+    local ok_c, cut = pcall(rex.text.truncate, str, width)
+    if ok_c then return cut end
+    return str:sub(1, 1)
+  end
+  local ok_c, cut = pcall(rex.text.truncate, str, width - 1)
+  if not ok_c then
+    return str:sub(1, width - 1) .. "…"
+  end
+  return cut .. "…"
 end
 
 local function wrap_text(text, width)
@@ -1418,6 +1514,8 @@ rex.block_type{
       end
     end,
     c = function(self) add_comment(self) end,
+    v = function(self) toggle_range(self) end,
+    esc = function(self) clear_range(self) end,
     r = function(self)
       touch()
       fetch(self, true)
@@ -1626,6 +1724,11 @@ rex.block_type{
           if visible > 0 then
             local display = get_display_rows(st, rows, diffarea.width)
             local items = display.items
+            local range_lo, range_hi = nil, nil
+            if view.range_anchor then
+              range_lo = math.min(view.range_anchor, selected_row)
+              range_hi = math.max(view.range_anchor, selected_row)
+            end
             local sel_first = display.first[selected_row] or 1
             local sel_last = display.last[selected_row] or sel_first
             if sel_first < view.scroll + 1 then
@@ -1640,7 +1743,8 @@ rex.block_type{
               local item = items[d]
               local row_idx = item.row_idx
               local is_first_line = (display.first[row_idx] == d)
-              local selected = (row_idx == selected_row)
+              local is_cursor = (row_idx == selected_row)
+              local in_range = range_lo and row_idx >= range_lo and row_idx <= range_hi
               local text = item.text
               if item.kind == "hunk" then
                 diffarea:print(1, y, style{ fg = "cyan", bold = true }(truncate(text, diffarea.width)))
@@ -1650,13 +1754,13 @@ rex.block_type{
                 diffarea:print(1, y, style{ fg = "bright_black" }(truncate(text, diffarea.width)))
               else
                 local color = item.kind == "+" and "bright_green" or (item.kind == "-" and "bright_red" or nil)
-                if selected and is_first_line then
+                if is_cursor and is_first_line then
                   -- replace the two-cell indent with the selection marker
                   text = "›" .. text:sub(2)
                 end
-                local fields = { bold = selected }
+                local fields = { bold = is_cursor }
                 if color then fields.fg = color end
-                if selected then fields.reverse = true end
+                if is_cursor or in_range then fields.reverse = true end
                 diffarea:print(1, y, style(fields)(truncate(text, diffarea.width)))
               end
               y = y + 1
@@ -1699,29 +1803,47 @@ rex.block_type{
           { key = "q", label = "Quit" },
         }
       elseif st.snapshot and st.snapshot.mode == "commit" then
-        footer:hints{
-          { key = "u", label = "Changes" },
-          { key = "h", label = "History" },
-          { key = "f", label = "Next" },
-          { key = "F", label = "Prev" },
-          { key = "n", label = "Hunk" },
-          { key = "c", label = "Comment" },
-          { key = "Tab", label = "Files" },
-          { key = "r", label = "Refresh" },
-          { key = "q", label = "Quit" },
-        }
+        if v.range_anchor then
+          footer:hints{
+            { key = "c", label = "Comment range" },
+            { key = "v", label = "Clear range" },
+            { key = "esc", label = "Cancel" },
+          }
+        else
+          footer:hints{
+            { key = "u", label = "Changes" },
+            { key = "h", label = "History" },
+            { key = "f", label = "Next" },
+            { key = "F", label = "Prev" },
+            { key = "n", label = "Hunk" },
+            { key = "v", label = "Range" },
+            { key = "c", label = "Comment" },
+            { key = "Tab", label = "Files" },
+            { key = "r", label = "Refresh" },
+            { key = "q", label = "Quit" },
+          }
+        end
       else
-        footer:hints{
-          { key = "f", label = "Next" },
-          { key = "F", label = "Prev" },
-          { key = "n", label = "Hunk" },
-          { key = "c", label = "Comment" },
-          { key = "Tab", label = "Files" },
-          { key = "w", label = "Worktrees" },
-          { key = "h", label = "History" },
-          { key = "r", label = "Refresh" },
-          { key = "q", label = "Quit" },
-        }
+        if v.range_anchor then
+          footer:hints{
+            { key = "c", label = "Comment range" },
+            { key = "v", label = "Clear range" },
+            { key = "esc", label = "Cancel" },
+          }
+        else
+          footer:hints{
+            { key = "f", label = "Next" },
+            { key = "F", label = "Prev" },
+            { key = "n", label = "Hunk" },
+            { key = "v", label = "Range" },
+            { key = "c", label = "Comment" },
+            { key = "Tab", label = "Files" },
+            { key = "w", label = "Worktrees" },
+            { key = "h", label = "History" },
+            { key = "r", label = "Refresh" },
+            { key = "q", label = "Quit" },
+          }
+        end
       end
       local updated = nil
       if st.snapshot and st.snapshot.updated then updated = st.snapshot.updated end
