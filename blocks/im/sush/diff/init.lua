@@ -1422,10 +1422,21 @@ local function countdown(epoch)
   end
 end
 
+local function pad_right(str, width)
+  local w = rex.text.width(str)
+  if w >= width then
+    return str
+  end
+  return str .. string.rep(" ", width - w)
+end
+
+local PROVIDER_LABEL_WIDTH = 8
+local METRIC_LABEL_WIDTH = 5
+
 local function print_usage_row(area, y, name, name_color, provider, bar_width)
   if y > area.height then return end
   local x = 1
-  x = area:print(x, y, style{ fg = name_color, bold = true }(name))
+  x = area:print(x, y, style{ fg = name_color, bold = true }(pad_right(name, PROVIDER_LABEL_WIDTH)))
   x = area:print(x, y, " ")
   if not provider then
     area:print(x, y, style{ fg = "bright_black" }("loading…"))
@@ -1444,7 +1455,7 @@ local function print_usage_row(area, y, name, name_color, provider, bar_width)
     local col = color_for(pct, item.status)
     local filled = math.floor(math.max(0, math.min(100, pct)) / 100 * bar_width + 0.5)
     local bar = string.rep("█", filled) .. string.rep("░", bar_width - filled)
-    x = area:print(x, y, style{ fg = "white" }(short_usage_label(item.label)))
+    x = area:print(x, y, style{ fg = "white" }(pad_right(short_usage_label(item.label), METRIC_LABEL_WIDTH)))
     x = area:print(x, y, " ")
     x = area:print(x, y, style{ fg = col, bold = true }(bar))
     x = area:print(x, y, " ")
