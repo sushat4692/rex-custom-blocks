@@ -14,6 +14,10 @@ blocks/
         shortcut.lua # toggle_diff_review / open_diff_review actions
         hook.py      # completion hook (Claude Code Stop/StopFailure)
         pi.js        # Pi agent_settled extension bridge
+hooks/
+  worktree-session.py    # dedicated Rex session per linked worktree
+  worktree-session-pi.js # Pi session_start / session_shutdown bridge
+  README.md
 ```
 
 ## Setup
@@ -49,3 +53,9 @@ rex config reload
 
 See [`blocks/im/sush/diff/README.md`](blocks/im/sush/diff/README.md) for keys,
 behavior, shortcuts, and hook setup.
+
+## Worktree sessions
+
+See [`hooks/README.md`](hooks/README.md). Claude Code and Pi hooks create a
+`<repo>@<worktree>` Rex session while an agent works in a linked worktree, and
+remove it when the last agent session there ends.

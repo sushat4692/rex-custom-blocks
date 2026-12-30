@@ -1,0 +1,33 @@
+# Worktree session hooks
+
+Create a dedicated Rex session for a linked git worktree while an agent session
+is active there, and remove it when the last agent session ends.
+
+- `worktree-session.py start [cwd] [ref]` / `end [cwd] [ref]`
+  - Detects linked worktrees via `git rev-parse --git-common-dir`
+  - Creates (or reuses) a Rex session labelled `<repo>@<worktree>` with a shell
+    at the worktree root
+  - Tracks active agent references in the worktree's git dir
+    (`rex-session-refs`, `rex-session-id`); kills the session when the last ref
+    ends
+  - Without `cwd`, reads Claude Code hook JSON from stdin (`cwd`, `session_id`)
+- `worktree-session-pi.js`: Pi extension for `session_start` /
+  `session_shutdown`
+
+## Install
+
+```sh
+ln -sfn "$PWD/hooks/worktree-session.py" ~/.claude/hooks/rex-worktree-session.py
+ln -sfn "$PWD/hooks/worktree-session-pi.js" ~/.pi/agent/extensions/rex-worktree-session.js
+```
+
+Register the Claude Code hooks in `~/.claude/settings.json`:
+
+```json
+"SessionStart": [
+  {"hooks": [{"type": "command", "command": "/usr/bin/python3 '/Users/sush/.claude/hooks/rex-worktree-session.py' start", "timeout": 10}]}
+],
+"SessionEnd": [
+  {"hooks": [{"type": "command", "command": "/usr/bin/python3 '/Users/sush/.claude/hooks/rex-worktree-session.py' end", "timeout": 10}]}
+]
+```
