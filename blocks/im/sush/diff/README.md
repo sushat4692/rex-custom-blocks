@@ -48,11 +48,6 @@ Options:
     so commits on the worktree branch are included
   - comments and hook markers live in the worktree's real git dir
     (`git rev-parse --absolute-git-dir`)
-  - when the completion hook runs in a linked worktree, it creates (or reuses)
-    a dedicated Rex session named `<repo>@<worktree>` for that worktree, with
-    a shell there and the Review pane split on the right. The session ID is
-    kept in the worktree's git dir (`rex-session-id`) and the session is
-    selected in connected app clients when allowed.
 - Commit history shows commits compared against their first parent (so merge
   commits show their PR changes).
 - Comments are saved in `<git-dir>/rex-review-comments.json`.
