@@ -206,6 +206,7 @@ def do_start(rex, root, git_dir, ref):
     except OSError:
         pass
     arrange_group(rex, root, sid)
+    ensure_watcher(rex, sid, git_dir)
 
 
 def do_end(rex, root, git_dir, ref):
@@ -228,15 +229,103 @@ def do_end(rex, root, git_dir, ref):
             pass
         return
     run([rex, "kill", sid], timeout=10)
-    for path in (sid_path, refs_path, os.path.join(git_dir, "rex-diff-review-last")):
+    for path in (sid_path, refs_path, os.path.join(git_dir, "rex-diff-review-last"), watcher_pid_path(git_dir)):
         try:
             os.remove(path)
         except OSError:
             pass
 
 
+def watcher_pid_path(git_dir):
+    return os.path.join(git_dir, "rex-session-watcher")
+
+
+def watcher_alive(git_dir):
+    path = watcher_pid_path(git_dir)
+    try:
+        with open(path, "r", encoding="utf-8") as fh:
+            pid = int(fh.read().strip())
+    except Exception:
+        return False
+    if pid <= 1:
+        return False
+    try:
+        os.kill(pid, 0)
+        return True
+    except OSError:
+        return False
+
+
+def ensure_watcher(rex, sid, git_dir):
+    if watcher_alive(git_dir):
+        return
+    try:
+        script = os.path.abspath(__file__)
+        env = os.environ.copy()
+        env["REX_BIN"] = rex
+        child = subprocess.Popen(
+            ["/usr/bin/python3", script, "_watch", sid, git_dir],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            start_new_session=True,
+            env=env,
+        )
+        with open(watcher_pid_path(git_dir), "w", encoding="utf-8") as fh:
+            fh.write(str(child.pid))
+    except Exception:
+        pass
+
+
+def watch_session(rex, sid, git_dir):
+    pid_path = watcher_pid_path(git_dir)
+    my_pid = str(os.getpid())
+    try:
+        while True:
+            time.sleep(2)
+            v = run([rex, "api", "call", "session.view", json.dumps({"session_id": sid})], timeout=5)
+            if v is None or v.returncode != 0:
+                return
+            try:
+                data = json.loads(v.stdout.decode("utf-8", "replace"))
+            except Exception:
+                return
+            windows = data.get("windows")
+            if windows:
+                continue
+            run([rex, "kill", sid], timeout=10)
+            for path in (
+                os.path.join(git_dir, "rex-session-id"),
+                os.path.join(git_dir, "rex-session-refs"),
+                os.path.join(git_dir, "rex-diff-review-last"),
+                pid_path,
+            ):
+                try:
+                    os.remove(path)
+                except OSError:
+                    pass
+            return
+    finally:
+        try:
+            with open(pid_path, "r", encoding="utf-8") as fh:
+                cur = fh.read().strip()
+            if cur == my_pid:
+                os.remove(pid_path)
+        except OSError:
+            pass
+
+
 def main():
     action = sys.argv[1] if len(sys.argv) > 1 else ""
+    if action == "_watch":
+        if len(sys.argv) < 4:
+            return
+        sid = sys.argv[2]
+        git_dir = sys.argv[3]
+        rex = find_rex()
+        if rex:
+            watch_session(rex, sid, git_dir)
+        return
     if action not in ("start", "end"):
         return
     cwd = sys.argv[2] if len(sys.argv) > 2 and sys.argv[2] else None

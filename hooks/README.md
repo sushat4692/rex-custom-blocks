@@ -13,6 +13,8 @@ is active there, and remove it when the last agent session ends.
   - Tracks active agent references in the worktree's git dir
     (`rex-session-refs`, `rex-session-id`); kills the session when the last ref
     ends
+  - Runs a detached watcher per worktree session that removes the session when
+    its last window closes, so no empty session group is left behind
   - Without `cwd`, reads Claude Code hook JSON from stdin (`cwd`, `session_id`)
 - `worktree-session-pi.js`: Pi extension for `session_start` /
   `session_shutdown`
