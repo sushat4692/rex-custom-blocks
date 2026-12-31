@@ -111,6 +111,64 @@ def read_sid(path):
         return None
 
 
+def session_list(rex):
+    r = run([rex, "session", "ls", "--json"], timeout=5)
+    if r is None or r.returncode != 0:
+        return []
+    try:
+        data = json.loads(r.stdout.decode("utf-8", "replace"))
+        return data.get("sessions") or []
+    except Exception:
+        return []
+
+
+def parent_session_id(rex):
+    block = os.environ.get("REX_BLOCK")
+    if not block:
+        return None
+    r = run([rex, "block", "inspect", block, "--json"], timeout=5)
+    if r is None or r.returncode != 0:
+        return None
+    try:
+        data = json.loads(r.stdout.decode("utf-8", "replace"))
+        return data.get("session_id")
+    except Exception:
+        return None
+
+
+def arrange_group(rex, root, sid):
+    parent = parent_session_id(rex)
+    main_root = main_root_of(root) or root
+    repo = os.path.basename(main_root.rstrip("/")) or "repo"
+    sessions = session_list(rex)
+    if not sessions:
+        return
+    def in_group(s):
+        label = s.get("label") or ""
+        return (
+            s.get("session_id") == parent
+            or label == repo
+            or label.startswith(repo + "@")
+        )
+    ids = [s.get("session_id") for s in sessions]
+    if sid not in ids:
+        return
+    group = [s.get("session_id") for s in sessions if in_group(s)]
+    if sid not in group:
+        group.append(sid)
+    if parent and parent in group:
+        order = [parent] + [x for x in group if x != parent]
+    else:
+        order = group
+    if not order:
+        return
+    anchor = order[0]
+    for item in order[1:]:
+        if not item or item == anchor:
+            continue
+        run([rex, "session", "move", item, "--after", anchor], timeout=5)
+        anchor = item
+
 def do_start(rex, root, git_dir, ref):
     sid_path = os.path.join(git_dir, "rex-session-id")
     refs_path = os.path.join(git_dir, "rex-session-refs")
@@ -147,6 +205,7 @@ def do_start(rex, root, git_dir, ref):
         write_refs(refs_path, refs)
     except OSError:
         pass
+    arrange_group(rex, root, sid)
 
 
 def do_end(rex, root, git_dir, ref):

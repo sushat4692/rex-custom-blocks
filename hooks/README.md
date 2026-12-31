@@ -7,6 +7,9 @@ is active there, and remove it when the last agent session ends.
   - Detects linked worktrees via `git rev-parse --git-common-dir`
   - Creates (or reuses) a Rex session labelled `<repo>@<worktree>` with a shell
     at the worktree root
+  - Keeps the parent session (from `REX_BLOCK`) and all `<repo>@*` worktree
+    sessions grouped together in the session order, with the worktree sessions
+    placed contiguously after the parent
   - Tracks active agent references in the worktree's git dir
     (`rex-session-refs`, `rex-session-id`); kills the session when the last ref
     ends
