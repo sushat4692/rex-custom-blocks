@@ -10,9 +10,10 @@ const HOOK = join(
   "worktree-session.py",
 );
 
-function runHook(action, cwd, ref) {
+function runHook(action, cwd, ref, final) {
   try {
-    const args = [HOOK, action];
+    const args = [HOOK, "--hook", action];
+    if (final) args.push("--final");
     if (cwd) {
       args.push(cwd);
       if (ref) args.push(ref);
@@ -51,7 +52,7 @@ export default function (pi) {
 
   pi.on("session_shutdown", async (_event, ctx) => {
     const { cwd, ref } = info(ctx);
-    runHook("end", cwd, ref);
+    runHook("end", cwd, ref, true);
     fallbackRef = `pi:${process.pid}:${Date.now()}`;
   });
 }
