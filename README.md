@@ -18,6 +18,9 @@ hooks/
   worktree-session.py    # dedicated Rex session per linked worktree
   worktree-session-pi.js # Pi session_start / session_shutdown bridge
   README.md
+skills/
+  worktree-session/
+    SKILL.md             # Claude Code skill: use worktree-session for parallel work
 ```
 
 ## Setup
