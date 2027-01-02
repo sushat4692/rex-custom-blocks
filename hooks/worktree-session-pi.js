@@ -29,23 +29,28 @@ function runHook(action, cwd, ref) {
 export default function (pi) {
   let fallbackRef = `pi:${process.pid}:${Date.now()}`;
 
-  pi.on("session_start", async (_event, ctx) => {
+  function info(ctx) {
     const cwd = ctx && typeof ctx.cwd === "string" && ctx.cwd ? ctx.cwd : process.cwd();
     let ref = fallbackRef;
     try {
       const id = ctx?.sessionManager?.getSessionId?.();
       if (typeof id === "string" && id) ref = `pi:${id}`;
     } catch {}
+    return { cwd, ref };
+  }
+
+  pi.on("agent_start", async (_event, ctx) => {
+    const { cwd, ref } = info(ctx);
     runHook("start", cwd, ref);
   });
 
+  pi.on("agent_settled", async (_event, ctx) => {
+    const { cwd, ref } = info(ctx);
+    runHook("end", cwd, ref);
+  });
+
   pi.on("session_shutdown", async (_event, ctx) => {
-    const cwd = ctx && typeof ctx.cwd === "string" && ctx.cwd ? ctx.cwd : process.cwd();
-    let ref = fallbackRef;
-    try {
-      const id = ctx?.sessionManager?.getSessionId?.();
-      if (typeof id === "string" && id) ref = `pi:${id}`;
-    } catch {}
+    const { cwd, ref } = info(ctx);
     runHook("end", cwd, ref);
     fallbackRef = `pi:${process.pid}:${Date.now()}`;
   });

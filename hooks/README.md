@@ -16,8 +16,8 @@ is active there, and remove it when the last agent session ends.
   - Runs a detached watcher per worktree session that removes the session when
     its last window closes, so no empty session group is left behind
   - Without `cwd`, reads Claude Code hook JSON from stdin (`cwd`, `session_id`)
-- `worktree-session-pi.js`: Pi extension for `session_start` /
-  `session_shutdown`
+- `worktree-session-pi.js`: Pi extension for `agent_start` (start) and
+  `agent_settled` / `session_shutdown` (end)
 
 ## Install
 
@@ -26,13 +26,20 @@ ln -sfn "$PWD/hooks/worktree-session.py" ~/.claude/hooks/rex-worktree-session.py
 ln -sfn "$PWD/hooks/worktree-session-pi.js" ~/.pi/agent/extensions/rex-worktree-session.js
 ```
 
-Register the Claude Code hooks in `~/.claude/settings.json`:
+Register the Claude Code hooks in `~/.claude/settings.json` (Claude Code does
+not have a `SessionEnd` hook; tie the worktree session to each work turn):
 
 ```json
-"SessionStart": [
+"UserPromptSubmit": [
   {"hooks": [{"type": "command", "command": "/usr/bin/python3 '/Users/sush/.claude/hooks/rex-worktree-session.py' start", "timeout": 10}]}
 ],
-"SessionEnd": [
+"Stop": [
+  {"hooks": [{"type": "command", "command": "/usr/bin/python3 '/Users/sush/.claude/hooks/rex-worktree-session.py' end", "timeout": 10}]}
+],
+"StopFailure": [
   {"hooks": [{"type": "command", "command": "/usr/bin/python3 '/Users/sush/.claude/hooks/rex-worktree-session.py' end", "timeout": 10}]}
 ]
 ```
+
+The worktree session (and its terminal) is created when the agent starts work
+and removed when the work completes, so it does not linger after the task.
